@@ -1,12 +1,15 @@
 {
   "compilerOptions": {
     "outDir": "./dist/",
+    "strict": true,
     "noImplicitAny": true,
     "module": "es6",
-    "target": "es5",
-    "allowJs": true,
+    "target": "es2017",
+    "lib": ["dom", "es2017"],
     "moduleResolution": "node",
     "removeComments": true,
     "sourceMap": true,
-  }
+    "skipLibCheck": true
+  },
+  "include": ["src"]
 }

@@ -1,180 +1,308 @@
 import SequraPCI from '../sequraPCI';
-import { existsSync } from 'fs';
+import { PaymentFormConfig, PaymentFormMountResult } from '../types';
 
-describe('SequraPCI', () => {
-  let paymentForm: PaymentFormMountResult;
-  beforeAll(() => (document.body.innerHTML = "<div id='my-container'></div>"));
-  afterEach(() => (document.getElementById('my-container').innerHTML = ''));
-  afterEach(() => paymentForm.unbind());
-  const basePath = `file:///${__dirname}/iframePages`;
-  const emptyUrl = `${basePath}/empty.html`;
+const FORM_URL = 'https://pci.sequra.example/forms/abc';
+const FORM_ORIGIN = 'https://pci.sequra.example';
+const SCA_URL = 'https://acs.bank.example/challenge?id=1';
+const SCA_ORIGIN = 'https://acs.bank.example';
+const ATTACKER_ORIGIN = 'https://attacker.example';
 
-  const fileUrlFor = (callbackName: string):string => {
-    const filePath = `${__dirname}/iframePages/${callbackName}.html`
-    if(existsSync(filePath)) {
-      return(`${basePath}/${callbackName}.html`);
-    } else {
-      return(emptyUrl);
-    }
-  }
+const formIframe = () => document.getElementById('mufasa-iframe') as HTMLIFrameElement;
+const scaIframe = () => document.getElementById('iframe-3ds-autentication') as HTMLIFrameElement | null;
+
+const send = (data: unknown, { origin, source }: { origin: string; source?: Window | null }) =>
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      data: typeof data === 'string' ? data : JSON.stringify(data),
+      origin,
+      source: source ?? null,
+    }),
+  );
+
+const fromForm = (data: unknown) => send(data, { origin: FORM_ORIGIN, source: formIframe().contentWindow });
+const fromAttacker = (data: unknown) => send(data, { origin: ATTACKER_ORIGIN, source: window });
+
+describe('SequraPCI.paymentForm', () => {
+  let form: PaymentFormMountResult | undefined;
+
+  const mount = (config: Partial<PaymentFormConfig> = {}, options = {}) => {
+    form = SequraPCI.paymentForm({ url: FORM_URL, ...config }).mount('card-form', options);
+    return form;
+  };
+
+  const postedToForm = () => jest.spyOn(formIframe().contentWindow as Window, 'postMessage');
+
+  beforeEach(() => {
+    document.body.innerHTML = "<div id='card-form'></div>";
+  });
+
+  afterEach(() => {
+    form?.destroy();
+    form = undefined;
+  });
 
   describe('mounting', () => {
-    test('mounts the iframe in the DOM', async () => {
-      paymentForm = SequraPCI.paymentForm({ url: emptyUrl }).mount('my-container');
-      const mufasaIframe = document.querySelector('iframe');
-      expect(mufasaIframe).toHaveAttribute('src', emptyUrl);
+    test('mounts the form iframe with the given url and an accessible title', () => {
+      mount();
+      expect(formIframe()).toHaveAttribute('src', FORM_URL);
+      expect(formIframe()).toHaveAttribute('title', 'Payment form');
+      expect(document.getElementById('card-form')).toContainElement(formIframe());
     });
 
-    test('mounts the iframe in the DOM, hidden', () => {
-      paymentForm = SequraPCI.paymentForm({ url: emptyUrl }).mount('my-container', { hidden: true });
-      const mufasaIframe = document.querySelector('iframe');
-      expect(mufasaIframe).toHaveStyle({
-        position: 'absolute',
-        height: '0px',
-        left: '-999px',
-        overflow: 'hidden',
-        opacity: '0',
+    test('uses the given title', () => {
+      mount({ title: 'Formulario de pago' });
+      expect(formIframe()).toHaveAttribute('title', 'Formulario de pago');
+    });
+
+    test('hides the iframe off screen for token forms', () => {
+      mount({}, { hidden: true });
+      expect(formIframe()).toHaveStyle({ position: 'absolute', height: '0px', left: '-999px', opacity: '0' });
+    });
+
+    test('applies custom styles and class name', () => {
+      mount({ styles: { height: '111px', borderColor: 'blue' }, className: 'my-class' });
+      expect(formIframe().style.getPropertyValue('height')).toEqual('111px');
+      expect(formIframe().style.getPropertyValue('border-color')).toEqual('blue');
+      expect(formIframe().className).toEqual('my-class');
+    });
+
+    test('throws when the container does not exist', () => {
+      expect(() => SequraPCI.paymentForm({ url: FORM_URL }).mount('missing')).toThrow('missing');
+    });
+  });
+
+  describe('messages from the form iframe', () => {
+    test.each([
+      ['Sequra.form_loaded', 'onLoad'],
+      ['Sequra.card_data_fulfilled', 'onCardDataFulfilled'],
+      ['Sequra.invalid_form', 'onFormErrors'],
+      ['Sequra.mufasa_submitted', 'onFormSubmitted'],
+      ['Sequra.payment_successful', 'onPaymentSuccessful'],
+    ])('%s calls %s', (action, callbackName) => {
+      const callback = jest.fn();
+      mount({ [callbackName]: callback });
+      fromForm({ action });
+      expect(callback).toHaveBeenCalledTimes(1);
+    });
+
+    test('Sequra.payment_failed passes the error', () => {
+      const onPaymentFailed = jest.fn();
+      mount({ onPaymentFailed });
+      fromForm({ action: 'Sequra.payment_failed', error: 'authentication' });
+      expect(onPaymentFailed).toHaveBeenCalledWith({ error: 'authentication' });
+    });
+
+    test('Sequra.mufasa_resized resizes the iframe and reports the height', () => {
+      const onResize = jest.fn();
+      mount({ onResize });
+      fromForm({ action: 'Sequra.mufasa_resized', height: '420' });
+      expect(formIframe().style.getPropertyValue('height')).toEqual('420px');
+      expect(onResize).toHaveBeenCalledWith({ height: 420 });
+    });
+
+    test('accepts messages from the form origin even when the source window differs', () => {
+      const onLoad = jest.fn();
+      mount({ onLoad });
+      send({ action: 'Sequra.form_loaded' }, { origin: FORM_ORIGIN, source: null });
+      expect(onLoad).toHaveBeenCalledTimes(1);
+    });
+
+    test('ignores data that is not a JSON action', () => {
+      const onUntrustedMessage = jest.fn();
+      const onLoad = jest.fn();
+      mount({ onLoad, onUntrustedMessage });
+      fromForm('not json');
+      fromForm({ foo: 'bar' });
+      send({ some: 'other library' }, { origin: ATTACKER_ORIGIN });
+      expect(onLoad).not.toHaveBeenCalled();
+      expect(onUntrustedMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('messages from untrusted windows', () => {
+    test('are ignored and reported', () => {
+      const onPaymentSuccessful = jest.fn();
+      const onUntrustedMessage = jest.fn();
+      mount({ onPaymentSuccessful, onUntrustedMessage });
+      fromAttacker({ action: 'Sequra.payment_successful' });
+      expect(onPaymentSuccessful).not.toHaveBeenCalled();
+      expect(onUntrustedMessage).toHaveBeenCalledWith({
+        action: 'Sequra.payment_successful',
+        origin: ATTACKER_ORIGIN,
       });
     });
 
-    test('it uses custom styles', () => {
-      const styles = { height: '111px', borderColor: 'blue' };
-      paymentForm = SequraPCI.paymentForm({ url: emptyUrl, styles }).mount('my-container');
-      const mufasaIframe = document.querySelector('iframe');
-      expect(mufasaIframe.style["height"]).toEqual('111px');
-      expect(mufasaIframe.style["border-color"]).toEqual('blue');
+    test('cannot open a 3DS popup', () => {
+      const onScaRequired = jest.fn();
+      mount({ onScaRequired });
+      fromAttacker({ action: 'Sequra.3ds_authentication', src: 'https://phishing.example' });
+      expect(scaIframe()).toBeNull();
+      expect(onScaRequired).not.toHaveBeenCalled();
     });
 
-    test('it uses custom css class', () => {
-      paymentForm = SequraPCI.paymentForm({ url: emptyUrl, className: 'my-class' }).mount('my-container');
-      const mufasaIframe = document.querySelector('iframe');
-      expect(mufasaIframe.className).toEqual('my-class');
-    });
-  });
-
-  test('Sequra.3ds_authentication post message adds a iframe with the provided url', async () => {
-    let numIframesBefore = 0;
-    await new Promise((resolve) => {
-      const onScaRequired = () => resolve(null);
-      paymentForm = SequraPCI.paymentForm({
-        url: `${basePath}/onScaRequired.html`,
-        onScaRequired,
-      }).mount('my-container');
-      numIframesBefore = document.querySelectorAll('iframe').length;
-      window.postMessage(JSON.stringify({ action: 'Sequra.3ds_authentication', src: 'https://example.com' }), '*')
-
-      setTimeout(resolve, 500); // To not lock the test in case the callback is not called
-    });
-
-    expect(document.querySelectorAll('iframe').length).toEqual(numIframesBefore + 1);
-    expect(document.getElementById('iframe-3ds-autentication').src).toEqual('https://example.com/');
-  });
-
-  describe('callbacks without params', () => {
-    const callbackNames = [
-      'onFormErrors',
-      'onCardDataFulfilled',
-      'onPaymentSuccessful',
-      'onFormSubmitted',
-      'onScaRequired',
-      'onScaLoaded',
-      'onScaClosed',
-      'onLoad',
-    ];
-    callbackNames.forEach((callbackName) => {
-      test(callbackName, async () => {
-        const url = fileUrlFor(callbackName);
-        const callbackSpy = jest.fn();
-        await new Promise((resolve) => {
-          const callback = () => {
-            callbackSpy();
-            resolve(null);
-          };
-
-          paymentForm = SequraPCI.paymentForm({
-            url,
-            [callbackName]: callback,
-          }).mount('my-container');
-
-          setTimeout(resolve, 500); // To not lock the test in case the callback is not called
-        });
-        expect(callbackSpy).toHaveBeenCalledTimes(1);
-      });
+    test('cannot send challenge messages when no challenge is open', () => {
+      const onScaClosed = jest.fn();
+      mount({ onScaClosed });
+      send({ action: 'Sequra.3ds_authentication_closed' }, { origin: SCA_ORIGIN });
+      expect(onScaClosed).not.toHaveBeenCalled();
     });
   });
 
-  describe('callback with params', () => {
-    test('onPaymentFailed', async () => {
-        const callbackSpy = jest.fn();
-        await new Promise((resolve) => {
-          const callback = ({ error }: { error: string }) => {
-            callbackSpy(error);
-            resolve(null);
-          };
+  describe('3DS challenge rendered by the SDK', () => {
+    test('opens a hidden popup with the challenge url and reports it', () => {
+      const onScaRequired = jest.fn();
+      mount({ onScaRequired });
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      expect(scaIframe()).toHaveAttribute('src', SCA_URL);
+      expect(scaIframe()).toHaveStyle({ visibility: 'hidden' });
+      expect(onScaRequired).toHaveBeenCalledWith({ src: SCA_URL });
+    });
 
-          paymentForm = SequraPCI.paymentForm({
-            url: `${basePath}/onPaymentFailed.html`,
-            onPaymentFailed: callback,
-          }).mount('my-container');
+    test('rejects a challenge url that is not http(s)', () => {
+      const onScaRequired = jest.fn();
+      const onUntrustedMessage = jest.fn();
+      mount({ onScaRequired, onUntrustedMessage });
+      fromForm({ action: 'Sequra.3ds_authentication', src: 'javascript:alert(1)' });
+      expect(scaIframe()).toBeNull();
+      expect(onScaRequired).not.toHaveBeenCalled();
+      expect(onUntrustedMessage).toHaveBeenCalledWith({ action: 'Sequra.3ds_authentication', origin: FORM_ORIGIN });
+    });
 
-          setTimeout(resolve, 500); // To not lock the test in case the callback is not called
-        });
-        expect(callbackSpy).toHaveBeenNthCalledWith(1, "authentication");
+    test('reveals the popup when the challenge window reports it loaded', () => {
+      const onScaLoaded = jest.fn();
+      mount({ onScaLoaded });
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      send({ action: 'Sequra.3ds_authentication_loaded' }, { origin: SCA_ORIGIN });
+      expect(scaIframe()).toHaveStyle({ visibility: 'visible' });
+      expect(onScaLoaded).toHaveBeenCalledTimes(1);
+    });
+
+    test('accepts challenge messages from the popup window itself', () => {
+      const onScaLoaded = jest.fn();
+      mount({ onScaLoaded });
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      send({ action: 'Sequra.3ds_authentication_loaded' }, { origin: 'null', source: scaIframe()?.contentWindow });
+      expect(onScaLoaded).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not let the challenge window send form messages', () => {
+      const onPaymentSuccessful = jest.fn();
+      const onUntrustedMessage = jest.fn();
+      mount({ onPaymentSuccessful, onUntrustedMessage });
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      send({ action: 'Sequra.payment_successful' }, { origin: SCA_ORIGIN });
+      expect(onPaymentSuccessful).not.toHaveBeenCalled();
+      expect(onUntrustedMessage).toHaveBeenCalledWith({ action: 'Sequra.payment_successful', origin: SCA_ORIGIN });
+    });
+
+    test.each([
+      ['Sequra.3ds_authentication_closed', 'onScaClosed'],
+      ['Sequra.new_form_fields', 'onScaCompleted'],
+      ['Sequra.start_synchronization_polling', 'onSynchronizationPollingStarted'],
+    ])('%s closes the popup, forwards the message to the form and calls %s', (action, callbackName) => {
+      const callback = jest.fn();
+      mount({ [callbackName]: callback });
+      const postMessage = postedToForm();
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      const message = { action, message: { synchronizationPollingUrl: 'https://x.example' } };
+      send(message, { origin: SCA_ORIGIN });
+      expect(scaIframe()).toBeNull();
+      expect(postMessage).toHaveBeenCalledWith(JSON.stringify(message), FORM_ORIGIN);
+      expect(callback).toHaveBeenCalledTimes(1);
+    });
+
+    test('stops trusting the challenge origin once the challenge is over', () => {
+      const onScaClosed = jest.fn();
+      mount({ onScaClosed });
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      send({ action: 'Sequra.new_form_fields' }, { origin: SCA_ORIGIN });
+      send({ action: 'Sequra.3ds_authentication_closed' }, { origin: SCA_ORIGIN });
+      expect(onScaClosed).not.toHaveBeenCalled();
+    });
+
+    test.each(['Sequra.payment_successful', 'Sequra.payment_failed'])('%s closes an open popup', (action) => {
+      mount();
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      fromForm({ action, error: 'authentication' });
+      expect(scaIframe()).toBeNull();
+    });
+
+    test('payment failure stops trusting the challenge origin', () => {
+      const onScaClosed = jest.fn();
+      mount({ onScaClosed });
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      fromForm({ action: 'Sequra.payment_failed', error: 'authentication' });
+      send({ action: 'Sequra.3ds_authentication_closed' }, { origin: SCA_ORIGIN });
+      expect(onScaClosed).not.toHaveBeenCalled();
     });
   });
 
-  describe('post message forwarding', () => {
-    const forwardedPostMessages = [
-      'Sequra.3ds_authentication_loaded',
-      'Sequra.3ds_authentication_closed',
-      'Sequra.new_form_fields',
-      'Sequra.start_synchronization_polling',
-    ];
-    forwardedPostMessages.forEach((postMessage) => {
-      test(`the host page forwards ${postMessage} post message to mufasa-iframe`, async () => {
-        let numEventsFired = 0;
-        await new Promise((resolve) => {
-          paymentForm = SequraPCI.paymentForm({ url: 'https://example.com' }).mount('my-container');
-          const mufasaIframe = document.querySelector('iframe');
-          mufasaIframe.contentWindow.addEventListener('message', (event) => {
-            const eventData = JSON.parse(event.data);
-            if (eventData.action === postMessage) {
-              numEventsFired++;
-              resolve(null);
-            }
-          }, false);
-          window.postMessage(JSON.stringify({ action: postMessage }), '*')
+  describe('3DS challenge rendered by the host', () => {
+    test('does not render a popup but reports the challenge url', () => {
+      const onScaRequired = jest.fn();
+      mount({ renderScaPopup: false, onScaRequired });
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      expect(scaIframe()).toBeNull();
+      expect(onScaRequired).toHaveBeenCalledWith({ src: SCA_URL });
+    });
 
-          setTimeout(resolve, 500); // To not lock the test in case the event is not fired
-        });
-        expect(numEventsFired).toEqual(1)
-      });
+    test('trusts challenge messages from the challenge origin', () => {
+      const onScaClosed = jest.fn();
+      mount({ renderScaPopup: false, onScaClosed });
+      const postMessage = postedToForm();
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      send({ action: 'Sequra.3ds_authentication_closed' }, { origin: SCA_ORIGIN });
+      expect(onScaClosed).toHaveBeenCalledTimes(1);
+      expect(postMessage).toHaveBeenCalledWith(
+        JSON.stringify({ action: 'Sequra.3ds_authentication_closed' }),
+        FORM_ORIGIN,
+      );
     });
   });
 
-  test('bind removes event listeners', async () => {
-    const onFormSubmitted = jest.fn();
-    let numEventsFired = 0;
-    let finish:(_value: unknown) => void;
+  describe('actions', () => {
+    test('submitForm posts only to the form origin', () => {
+      mount();
+      const postMessage = postedToForm();
+      form?.submitForm();
+      expect(postMessage).toHaveBeenCalledWith(JSON.stringify({ action: 'Sequra.iframe_submit' }), FORM_ORIGIN);
+    });
 
-    await new Promise((resolve) => {
-      paymentForm = SequraPCI.paymentForm({ url: emptyUrl, onFormSubmitted }).mount('my-container');
-      window.addEventListener('message', () => {
-        numEventsFired++;
-        if(numEventsFired === 1) {
-          paymentForm.unbind();
-          resolve(null);
-        } else if(finish) {
-          finish(null);
-        }
-      }, false);
-      window.postMessage(JSON.stringify({ action: 'Sequra.mufasa_submitted' }), '*');
-    })
-    await new Promise((resolve) => {
-      finish = resolve;
-      window.postMessage(JSON.stringify({ action: 'Sequra.mufasa_submitted' }), '*');
-    })
-    expect(numEventsFired).toEqual(2);
-    expect(onFormSubmitted).toHaveBeenCalledTimes(1);
-  })
+    test('setPermissionValue posts only to the form origin', () => {
+      mount();
+      const postMessage = postedToForm();
+      form?.setPermissionValue(true);
+      expect(postMessage).toHaveBeenCalledWith(
+        JSON.stringify({ action: 'Sequra.set_permission_value', permission_value: true }),
+        FORM_ORIGIN,
+      );
+    });
+
+    test('posts nothing when the form url has no origin', () => {
+      form = SequraPCI.paymentForm({ url: 'not a url' }).mount('card-form');
+      const postMessage = postedToForm();
+      form.submitForm();
+      expect(postMessage).not.toHaveBeenCalled();
+    });
+
+    test('unbind stops listening to messages', () => {
+      const onFormSubmitted = jest.fn();
+      mount({ onFormSubmitted });
+      form?.unbind();
+      fromForm({ action: 'Sequra.mufasa_submitted' });
+      expect(onFormSubmitted).not.toHaveBeenCalled();
+    });
+
+    test('destroy removes the form, the popup and the listener', () => {
+      const onFormSubmitted = jest.fn();
+      mount({ onFormSubmitted });
+      const formWindow = formIframe().contentWindow;
+      fromForm({ action: 'Sequra.3ds_authentication', src: SCA_URL });
+      form?.destroy();
+      send({ action: 'Sequra.mufasa_submitted' }, { origin: FORM_ORIGIN, source: formWindow });
+      expect(document.getElementById('mufasa-iframe')).toBeNull();
+      expect(scaIframe()).toBeNull();
+      expect(onFormSubmitted).not.toHaveBeenCalled();
+    });
+  });
 });

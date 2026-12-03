@@ -3,10 +3,10 @@
   "publishConfig": {
     "registry": "https://npm.pkg.github.com/sequra"
   },
-  "version": "1.2.2",
+  "version": "2.0.0",
   "description": "A library to integrate the Mufasa iframe",
   "main": "dist/index.js",
-  "types": "src/types.d.ts",
+  "types": "dist/types/index.d.ts",
   "scripts": {
     "dev": "webpack --watch --config webpack.dev.js",
     "dist": "webpack --config webpack.prod.js",
@@ -14,10 +14,11 @@
     "test:ci": "jest --ci --colors --silent --reporters=default --reporters=jest-junit",
     "prettier-format": "prettier --config .prettierrc 'src/**/*.ts' --write",
     "lint": "eslint . --ext .ts",
-    "prepare": "webpack --config webpack.package.js"
+    "prepare": "webpack --config webpack.package.js && tsc -p tsconfig.types.json",
+    "typecheck": "tsc --noEmit"
   },
   "files": [
-    "src/**/*"
+    "dist/**/*"
   ],
   "repository": {
     "type": "git",
