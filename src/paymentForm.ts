@@ -1,8 +1,9 @@
-import { createElement, listenPostMessages, setElementStyles } from './utils';
+import { openScaPopup, ScaPopup } from './scaPopup';
+import { isHttpUrl, originOf } from './origin';
+import { createElement, parseMessage, setElementStyles } from './utils';
+import { MountOptions, PaymentFormConfig, PaymentFormMountResult, PaymentFormResult } from './types';
 
-const voidFunction = () => {
-  // noop
-};
+const noop = (): void => undefined;
 
 const baseStyles = {
   height: '340px',
@@ -13,151 +14,181 @@ const baseStyles = {
   minWidth: '200px',
 };
 
+const hiddenStyles = {
+  position: 'absolute',
+  height: '0px',
+  left: '-999px',
+  overflow: 'hidden',
+  opacity: '0',
+};
+
+const SCA_WINDOW_ACTIONS = [
+  'Sequra.3ds_authentication_loaded',
+  'Sequra.3ds_authentication_closed',
+  'Sequra.new_form_fields',
+  'Sequra.start_synchronization_polling',
+];
+
 const paymentForm = ({
   url,
-  styles,
+  styles = {},
   className,
-  onCardDataFulfilled = voidFunction,
-  onFormErrors = voidFunction,
-  onPaymentFailed = voidFunction,
-  onPaymentSuccessful = voidFunction,
-  onFormSubmitted = voidFunction,
-  onScaRequired = voidFunction,
-  onScaLoaded = voidFunction,
-  onScaClosed = voidFunction,
-  onLoad = voidFunction,
-}: PaymentFormConfig):PaymentFormResult => {
-  const mount = (domId: string, { hidden = false } = {}):PaymentFormMountResult => {
-    let scaWrapper: HTMLElement;
-    let scaIframe: HTMLIFrameElement;
+  title = 'Payment form',
+  renderScaPopup = true,
+  onLoad = noop,
+  onCardDataFulfilled = noop,
+  onFormErrors = noop,
+  onFormSubmitted = noop,
+  onResize = noop,
+  onPaymentFailed = noop,
+  onPaymentSuccessful = noop,
+  onScaRequired = noop,
+  onScaLoaded = noop,
+  onScaClosed = noop,
+  onScaCompleted = noop,
+  onSynchronizationPollingStarted = noop,
+  onUntrustedMessage = noop,
+}: PaymentFormConfig): PaymentFormResult => {
+  const formOrigin = originOf(url);
 
+  const mount = (domId: string, { hidden = false }: MountOptions = {}): PaymentFormMountResult => {
     const container = document.getElementById(domId);
-    const mufasaIframe = createElement('iframe', {
-      id: 'mufasa-iframe',
-      name: 'mufasa-iframe',
-      src: url,
-    });
-    const tokenFormStyles = !hidden ? {} : {
-      position: 'absolute',
-      height: '0px',
-      left: '-999px',
-      overflow: 'hidden',
-      opacity: '0',
-    };
-    setElementStyles(mufasaIframe, {
-      ...baseStyles,
-      ...styles,
-      ...tokenFormStyles,
-    });
-    if(className) {
-      mufasaIframe.className = className;
+    if (!container) {
+      throw new Error(`SequraPCI: no element with id "${domId}" to mount the payment form`);
     }
 
-    const eventListener = (event: MessageEvent) => {
-      let eventData;
-      try {
-        eventData = JSON.parse(event.data);
-      } catch (e) {
+    let scaOrigin: string | undefined;
+    let scaPopup: ScaPopup | undefined;
+
+    const formIframe = <HTMLIFrameElement>createElement('iframe', {
+      id: 'mufasa-iframe',
+      name: 'mufasa-iframe',
+      title,
+    });
+    setElementStyles(formIframe, { ...baseStyles, ...styles, ...(hidden ? hiddenStyles : {}) });
+    if (className) {
+      formIframe.className = className;
+    }
+
+    const postToForm = (message: unknown) => {
+      if (!formOrigin) return;
+      formIframe.contentWindow?.postMessage(JSON.stringify(message), formOrigin);
+    };
+
+    const closeChallenge = () => {
+      scaOrigin = undefined;
+      scaPopup?.remove();
+      scaPopup = undefined;
+    };
+
+    const isFromForm = (event: MessageEvent) =>
+      event.source === formIframe.contentWindow || (formOrigin !== undefined && event.origin === formOrigin);
+
+    const isFromOpenChallenge = (event: MessageEvent, action: string) =>
+      scaOrigin !== undefined &&
+      SCA_WINDOW_ACTIONS.includes(action) &&
+      (event.source === scaPopup?.frame.contentWindow || event.origin === scaOrigin);
+
+    const openChallenge = (src: unknown, event: MessageEvent) => {
+      if (!isHttpUrl(src)) {
+        onUntrustedMessage({ action: 'Sequra.3ds_authentication', origin: event.origin });
+        return;
+      }
+      closeChallenge();
+      scaOrigin = originOf(src);
+      if (renderScaPopup) {
+        scaPopup = openScaPopup(src);
+      }
+      onScaRequired({ src });
+    };
+
+    const handleMessage = (event: MessageEvent) => {
+      const message = parseMessage(event.data);
+      if (!message || typeof message.action !== 'string') return;
+      const { action } = message;
+
+      if (!isFromForm(event) && !isFromOpenChallenge(event, action)) {
+        if (action.startsWith('Sequra.')) {
+          onUntrustedMessage({ action, origin: event.origin });
+        }
         return;
       }
 
-      switch (eventData.action) {
-        case 'Sequra.invalid_form':
-          onFormErrors();
+      switch (action) {
+        case 'Sequra.form_loaded':
+          onLoad();
           break;
         case 'Sequra.card_data_fulfilled':
           onCardDataFulfilled();
           break;
-        case 'Sequra.payment_failed':
-          onPaymentFailed({ error: eventData.error });
-          break;
-        case 'Sequra.payment_successful':
-          onPaymentSuccessful();
+        case 'Sequra.invalid_form':
+          onFormErrors();
           break;
         case 'Sequra.mufasa_submitted':
           onFormSubmitted();
           break;
-        case 'Sequra.mufasa_resized':
-          setElementStyles(mufasaIframe, { height: `${eventData.height}px`});
+        case 'Sequra.mufasa_resized': {
+          const height = Number(message.height);
+          if (Number.isFinite(height)) {
+            setElementStyles(formIframe, { height: `${height}px` });
+            onResize({ height });
+          }
+          break;
+        }
+        case 'Sequra.payment_failed':
+          closeChallenge();
+          onPaymentFailed({ error: typeof message.error === 'string' ? message.error : undefined });
+          break;
+        case 'Sequra.payment_successful':
+          closeChallenge();
+          onPaymentSuccessful();
           break;
         case 'Sequra.3ds_authentication':
-          scaWrapper = createElement('div', {
-            id: 'iframe-3ds-autentication-wrapper',
-            style: 'display:block;position:fixed;z-index:2147483647;top:0;left:0;right:0;bottom:0;',
-          });
-
-          scaIframe = <HTMLIFrameElement>createElement('iframe', {
-            id: 'iframe-3ds-autentication',
-            src: eventData.src,
-            frameborder: '0',
-            allowtransparency: 'true',
-            scrolling: 'no',
-            class: 'hidden',
-            style: 'border-width:0px;position:absolute;left:0px;top:0px;height:100%;width:100%;',
-          });
-
-          scaWrapper.appendChild(scaIframe);
-          document.body.appendChild(scaWrapper);
-          onScaRequired();
-          break;
-        case 'Sequra.form_loaded':
-          onLoad();
+          openChallenge(message.src, event);
           break;
         case 'Sequra.3ds_authentication_loaded':
-          if (scaIframe) {
-            scaIframe.classList.remove('hidden');
-          }
-          mufasaIframe.contentWindow.postMessage(JSON.stringify(eventData), url);
+          scaPopup?.reveal();
+          postToForm(message);
           onScaLoaded();
           break;
         case 'Sequra.3ds_authentication_closed':
+          closeChallenge();
+          postToForm(message);
           onScaClosed();
-          // falls through
+          break;
         case 'Sequra.new_form_fields':
-          // falls through
+          closeChallenge();
+          postToForm(message);
+          onScaCompleted();
+          break;
         case 'Sequra.start_synchronization_polling':
-          scaWrapper?.remove();
-          scaWrapper = null;
-          mufasaIframe.contentWindow.postMessage(JSON.stringify(eventData), url);
+          closeChallenge();
+          postToForm(message);
+          onSynchronizationPollingStarted();
           break;
       }
     };
-    listenPostMessages(eventListener);
 
-    container.appendChild(mufasaIframe);
+    window.addEventListener('message', handleMessage, false);
+    container.appendChild(formIframe);
+    formIframe.setAttribute('src', url);
 
-    const setPermissionValue = (value: boolean) => {
-      mufasaIframe.contentWindow.postMessage(
-        JSON.stringify({
-          action: 'Sequra.set_permission_value',
-          permission_value: value,
-        }),
-        '*',
-      );
-    };
-
-    const submitForm = () => {
-      mufasaIframe.contentWindow.postMessage(
-        JSON.stringify({
-          action: 'Sequra.iframe_submit',
-        }),
-        '*',
-      );
-    };
-    const unbind = () => {
-      window.removeEventListener('message', eventListener);
-    }
+    const unbind = () => window.removeEventListener('message', handleMessage, false);
 
     return {
+      submitForm: () => postToForm({ action: 'Sequra.iframe_submit' }),
+      setPermissionValue: (value: boolean) =>
+        postToForm({ action: 'Sequra.set_permission_value', permission_value: value }),
       unbind,
-      setPermissionValue,
-      submitForm,
+      destroy: () => {
+        unbind();
+        closeChallenge();
+        formIframe.remove();
+      },
     };
   };
 
-  return {
-    mount,
-  };
+  return { mount };
 };
 
 export default paymentForm;

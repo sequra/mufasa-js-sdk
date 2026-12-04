@@ -1,16 +1,7 @@
 module.exports = {
-  testEnvironment: "jsdom",
-  testEnvironmentOptions: {
-    resources: "usable",
-    runScripts: "dangerously"
+  testEnvironment: 'jsdom',
+  transform: {
+    '^.+\\.ts$': ['esbuild-jest', { sourcemap: true }],
   },
-  "transform": {
-    "^.+\\.ts$": [
-      "esbuild-jest",
-      {
-        sourcemap: true
-      }
-    ]
-  },
-  setupFilesAfterEnv: ['<rootDir>/src/tests/setup.ts']
-}
+  setupFilesAfterEnv: ['<rootDir>/src/tests/setup.ts'],
+};

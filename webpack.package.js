@@ -10,7 +10,6 @@ module.exports = merge(common, {
     filename: 'index.js',
     library: {
       type: "commonjs",
-      export: "default"
     },
     clean: true,
   },

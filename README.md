@@ -27,37 +27,62 @@ This library allows to integrate a card payment form
 ```javascript
   SequraPCI.paymentForm({
     url: "https://sequra-provided-url-to-pci-env",
+    title: "Payment form",
     styles: { marginBottom: "10px" },
     className: 'my-class',
-    onCardDataFulfilled: () => { ... },
-    onFormErrors:        () => { ... },
-    onFormSubmitted:     () => { ... },
-    onScaRequired:       () => { ... },
-    onScaLoaded:         () => { ... },
-    onScaClosed:         () => { ... },
-    onPaymentFailed:     ({ error }) => { ... },
-    onPaymentSuccessful: () => { ... },
-    onLoad:              () => { ... },
+    renderScaPopup: true,
+    onLoad:                          () => { ... },
+    onCardDataFulfilled:             () => { ... },
+    onFormErrors:                    () => { ... },
+    onFormSubmitted:                 () => { ... },
+    onResize:                        ({ height }) => { ... },
+    onPaymentFailed:                 ({ error }) => { ... },
+    onPaymentSuccessful:             () => { ... },
+    onScaRequired:                   ({ src }) => { ... },
+    onScaLoaded:                     () => { ... },
+    onScaClosed:                     () => { ... },
+    onScaCompleted:                  () => { ... },
+    onSynchronizationPollingStarted: () => { ... },
+    onUntrustedMessage:              ({ action, origin }) => { ... },
   })
 ```
 
 Notes:
   1. The `url` param is mandatory and it must be the url provided by the SeQura API.
-  2. Any callback function param is optional.
+  2. Any other param is optional.
 
 #### Callbacks description
 
-| callback            | description                                                                                                                                          |
-|---------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
-| onCardDataFulfilled | Called when all the fields in the card form are filled. Useful if the pay button is outside the PCI iframe and want to control the enabled property. |
-| onFormErrors        | Called when the form has errors.                                                                                                                     |
-| onFormSubmitted     | Called when the form has been submitted.                                                                                                             |
-| onScaRequired       | Called when the payment requires a SCA.                                                                                                              |
-| onScaLoaded         | Called when the SCA iframe has been loaded.                                                                                                          |
-| onScaClosed         | Called when the SCA iframe has been closed.                                                                                                          |
-| onPaymentFailed     | Called when a payment has failed. It includes the error type as a parameter.                                                                         |
-| onPaymentSuccessful | Called when a payment has succeeded.                                                                                                                 |
-| onLoad              | Called when the iframe is first loaded                                                                                                               |
+| callback                        | description                                                                                                                                          |
+|---------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
+| onLoad                          | Called when the card form has loaded.                                                                                                                |
+| onCardDataFulfilled             | Called when all the fields in the card form are filled. Useful if the pay button is outside the PCI iframe and want to control the enabled property. |
+| onFormErrors                    | Called when the form has errors.                                                                                                                     |
+| onFormSubmitted                 | Called when the form has been submitted.                                                                                                             |
+| onResize                        | Called when the card form changes its height. The iframe is resized by the library; the new height is passed for information.                      |
+| onPaymentFailed                 | Called when a payment has failed. It includes the error type as a parameter.                                                                         |
+| onPaymentSuccessful             | Called when a payment has succeeded.                                                                                                                 |
+| onScaRequired                   | Called when the payment requires a SCA (3DS) challenge. It includes the challenge url.                                                               |
+| onScaLoaded                     | Called when the SCA challenge has been loaded.                                                                                                       |
+| onScaClosed                     | Called when the shopper closed the SCA challenge.                                                                                                    |
+| onScaCompleted                  | Called when the SCA challenge finished and the card form continues with the payment.                                                                 |
+| onSynchronizationPollingStarted | Called when the SCA challenge finished and the payment result will be known asynchronously.                                                          |
+| onUntrustedMessage              | Called when a SeQura message arrives from a window that is neither the card form nor the open SCA challenge. The message is ignored.                 |
+
+#### Security
+
+The library only acts on messages whose sender is the card form iframe or comes from the card form origin. While a SCA
+challenge is open, the challenge window (the popup iframe or the challenge url origin) is also trusted, but only for the
+challenge messages (`Sequra.3ds_authentication_loaded`, `Sequra.3ds_authentication_closed`, `Sequra.new_form_fields`
+and `Sequra.start_synchronization_polling`). Any other SeQura message is ignored and reported through `onUntrustedMessage`.
+Messages to the card form are only posted to its origin, and a SCA challenge url must be `http(s)`.
+
+#### SCA challenge rendered by the host page
+
+By default the library renders the SCA challenge in a full screen iframe. Pass `renderScaPopup: false` to render it
+yourself: `onScaRequired` receives the challenge `src`, and `onScaClosed`, `onScaCompleted`,
+`onSynchronizationPollingStarted`, `onPaymentSuccessful` and `onPaymentFailed` tell you when to remove it. The library still forwards the
+challenge messages to the card form.
 
 #### Mounting
 
@@ -104,17 +129,30 @@ You can programmatically submit the form:
 paymentForm.submitForm()
 ```
 
-You can programmatically check/uncheck the permissions checkbox: 
+You can programmatically check/uncheck the permissions checkbox:
 ```javascript
 paymentForm.setPermissionValue(true)  // checked
 paymentForm.setPermissionValue(false) // unchecked
 ```
 
-You can remove event listeners (stop listening for iframe post messages):
+You can stop listening for the iframe messages:
 ```javascript
 paymentForm.unbind()
 ```
 
+You can remove the card form, any open SCA challenge and the listeners (for example when a component unmounts):
+```javascript
+paymentForm.destroy()
+```
+
+#### Upgrading from 1.x
+
+- `onScaRequired` now receives `{ src }`.
+- Messages from windows other than the card form or the open SCA challenge are ignored.
+- The SCA popup no longer relies on a `hidden` css class of the host page.
+- The library ships its TypeScript types (`import SequraPCI, { PaymentFormConfig } from "@sequra/mufasa-js-sdk"`).
+- `require("@sequra/mufasa-js-sdk")` returns the module, so CommonJS code reads `.default`.
+- Internet Explorer is not supported anymore.
 
 ### Browser usage
 
@@ -144,5 +182,5 @@ yarn add @sequra/mufasa-js-sdk
 ```
 ```javascript
 import SequraPCI from "@sequra/mufasa-js-sdk"; // es6 native
-const SequraPCI = require("@sequra/mufasa-js-sdk"); // commonjs
+const SequraPCI = require("@sequra/mufasa-js-sdk").default; // commonjs
 ```
