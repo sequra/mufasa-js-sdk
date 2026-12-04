@@ -151,6 +151,7 @@ paymentForm.destroy()
 - Messages from windows other than the card form or the open SCA challenge are ignored.
 - The SCA popup no longer relies on a `hidden` css class of the host page.
 - The library ships its TypeScript types (`import SequraPCI, { PaymentFormConfig } from "@sequra/mufasa-js-sdk"`).
+- `require("@sequra/mufasa-js-sdk")` returns the module, so CommonJS code reads `.default`.
 - Internet Explorer is not supported anymore.
 
 ### Browser usage
@@ -181,5 +182,5 @@ yarn add @sequra/mufasa-js-sdk
 ```
 ```javascript
 import SequraPCI from "@sequra/mufasa-js-sdk"; // es6 native
-const SequraPCI = require("@sequra/mufasa-js-sdk"); // commonjs
+const SequraPCI = require("@sequra/mufasa-js-sdk").default; // commonjs
 ```
