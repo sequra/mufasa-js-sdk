@@ -30,5 +30,14 @@ jobs:
       - name: Run Typescript Checks
         run: yarn lint
 
+      - name: Typecheck
+        run: yarn typecheck
+
+      - name: Build the package
+        run: yarn prepare
+
+      - name: Check the package exports the default
+        run: node -e 'if (typeof require("./dist/index.js").default.paymentForm !== "function") process.exit(1)'
+
       - name: Run the tests
         run: yarn test:ci
